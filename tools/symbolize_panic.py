@@ -76,7 +76,11 @@ def main():
     parser.add_argument("kernel", type=Path)
     parser.add_argument("transcript", type=Path)
     args = parser.parse_args()
-    print(json.dumps(symbolize(args.kernel, args.transcript), indent=2))
+    try:
+        report = symbolize(args.kernel, args.transcript)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":
