@@ -36,8 +36,13 @@ def main():
     parser.add_argument("--ledger-port", type=int)
     parser.add_argument("--timeout", type=float)
     args = parser.parse_args()
-    if args.data_img is not None and args.data_template is not None:
-        initialize_disk(args.data_img, args.data_template)
+    if args.data_template is not None:
+        if args.data_img is None:
+            parser.error("--data-template requires --data-img")
+        try:
+            initialize_disk(args.data_img, args.data_template)
+        except OSError as error:
+            parser.error(f"cannot initialize data disk: {error}")
 
     cmd = command(args.boot_img, args.data_img, cpus=args.cpus, memory=args.mem,
                   ovmf=args.ovmf, host_port=args.ledger_port)
