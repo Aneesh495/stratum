@@ -40,6 +40,21 @@ jobs:
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends clang lld libclang-rt-dev nasm qemu-system-x86 ovmf mtools
       - name: Check toolchain and documentation
         run: make doctor docs
+      - name: Check disk initialization arguments
+        shell: bash
+        run: |
+          temp=$(mktemp -d "$RUNNER_TEMP/stratum-launcher.XXXXXX")
+          export QEMU=/bin/true
+          printf 'template\n' > "$temp/template"
+          status=0
+          python3 scripts/run_vm.py --boot-img "$temp/boot" --data-template "$temp/template" >"$temp/error" 2>&1 || status=$?
+          test "$status" -eq 2
+          grep -F -- '--data-template requires --data-img' "$temp/error"
+          python3 scripts/run_vm.py --boot-img "$temp/boot" --data-img "$temp/data" --data-template "$temp/template"
+          cmp "$temp/template" "$temp/data"
+          printf 'existing\n' > "$temp/data"
+          python3 scripts/run_vm.py --boot-img "$temp/boot" --data-img "$temp/data" --data-template "$temp/template"
+          grep -Fx existing "$temp/data"
       - name: Run sanitizer-enabled host tests
         run: |
           make test fuzz
