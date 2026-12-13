@@ -6,6 +6,7 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from vm import command
@@ -52,6 +53,10 @@ def main():
         cmd += ["-gdb", f"tcp:127.0.0.1:{args.gdb}", "-S"]
     try:
         return subprocess.run(cmd, timeout=args.timeout).returncode
+    except FileNotFoundError:
+        print(f"QEMU executable not found: {cmd[0]}. Install QEMU or set QEMU to its path.",
+              file=sys.stderr)
+        return 127
     except subprocess.TimeoutExpired:
         print("VM timed out.", flush=True)
         return 124

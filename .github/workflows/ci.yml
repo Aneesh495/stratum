@@ -55,6 +55,11 @@ jobs:
           printf 'existing\n' > "$temp/data"
           python3 scripts/run_vm.py --boot-img "$temp/boot" --data-img "$temp/data" --data-template "$temp/template"
           grep -Fx existing "$temp/data"
+          status=0
+          QEMU="$temp/missing-qemu" python3 scripts/run_vm.py --boot-img "$temp/boot" >"$temp/error" 2>&1 || status=$?
+          test "$status" -eq 127
+          grep -F -- 'QEMU executable not found:' "$temp/error"
+          ! grep -F -- 'Traceback' "$temp/error"
       - name: Run sanitizer-enabled host tests
         run: |
           make test fuzz
