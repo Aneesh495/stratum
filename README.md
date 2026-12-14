@@ -2,6 +2,8 @@
 
 Stratum boots an x86-64 kernel through its own UEFI loader. In QEMU, the kernel starts application processors, schedules native Ring 3 programs, and exposes a serial shell. StrataFS stores files through virtio-blk, and the guest network stack carries a small durable record service through virtio-net.
 
+**Engineering essay:** [What does it take for an operating system to say “saved”?](https://aneeshkrishna.dev/writing/stratum/)
+
 [Download Stratum v0.1.0](https://github.com/Aneesh495/stratum/releases/tag/v0.1.0) · [Hosted acceptance](https://github.com/Aneesh495/stratum/actions/runs/42530758442)
 
 ## Boot the release
