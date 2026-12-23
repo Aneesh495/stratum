@@ -29,7 +29,7 @@ a volume interrupted with open unlinked files.
 
 The journal publishes one pending transaction at a time. Commit writes a checksummed descriptor and block images, flushes, writes a commit record, and flushes again. It then persists the pending journal range before touching the home blocks. After checkpointing and flushing the home blocks, it clears the pending range and flushes the journal header. The filesystem serializes this sequence with its inode and bitmap updates.
 
-Recovery validates the published descriptor, sequence, targets, commit record, and payload checksum before changing home blocks. A corrupt published transaction rejects the mount. Format-on-mount requires an all-zero volume. A legacy journal with matching head and tail can be upgraded. Invalid legacy filesystem inodes require offline inspection.
+Recovery validates the published descriptor, sequence, unique targets, commit record, and payload checksum before changing home blocks. A corrupt published transaction rejects the mount. Format-on-mount requires an all-zero volume. A legacy journal with matching head and tail can be upgraded. Invalid legacy filesystem inodes require offline inspection.
 
 `scripts/test_recovery.py` tests a VM interruption after the published range is durable and before home writes. This is a QEMU process-interruption test. The storage device's flush behavior defines the durability boundary.
 `make test-storage-crash` repeats ten interruption points ten times each and
@@ -42,6 +42,14 @@ types, dot entries, link counts, block ownership, and allocation counts.
 disposable volume, reboots it, verifies a durable fixture, and checks
 that six deliberately corrupted copies are rejected. The separate WAL
 model exercises 5,000 simulated crash states and 1,500 corrupted states.
+The host test suite also links the production journal against a memory-only
+block device. It exhaustively enumerates which whole-block writes in each
+unflushed group persist across cuts, for transactions of one to four blocks,
+both at the start of the log and across the circular boundary. It checks
+the complete old or new home image, a second mount without any additional
+writes, and rejection of a checksummed descriptor with duplicate targets
+before changing home blocks. This is a bounded atomic-block, successful-flush
+experiment, not evidence about torn sectors or real power-loss behavior.
 
 `make test-storage-namespace` checks directory moves, link identity, bounded symbolic links, and open-unlinked files across guest interruptions.
 

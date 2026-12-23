@@ -158,6 +158,12 @@ static int recover(journal_t *j) {
         slot = next_slot(j, slot);
         uint64_t target = desc->target_blocks[i];
         if (!valid_target(j, target) || slot == j->sb.tail_block) goto out;
+        /* journal_write_block coalesces updates to a block. A published
+         * descriptor must therefore contain unique destinations, even
+         * when its checksum is valid. Validate before any home writes. */
+        for (uint32_t prior = 0; prior < i; prior++) {
+            if (tx->blocks[prior].target_block == target) goto out;
+        }
         tx->blocks[i].target_block = target;
         if (read_block(j->dev, j->start_block + slot, tx->blocks[i].data) != 0) goto out;
         crc = payload_crc(crc, tx->blocks[i].data);
