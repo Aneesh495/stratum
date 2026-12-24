@@ -48,8 +48,17 @@ unflushed group persist across cuts, for transactions of one to four blocks,
 both at the start of the log and across the circular boundary. It checks
 the complete old or new home image, a second mount without any additional
 writes, and rejection of a checksummed descriptor with duplicate targets
-before changing home blocks. This is a bounded atomic-block, successful-flush
-experiment, not evidence about torn sectors or real power-loss behavior.
+before changing home blocks. A second campaign injects errors at every write
+and flush in those same transaction traces, both before the operation takes
+effect and after an effect whose acknowledgement is lost. It checks that
+the live journal stops accepting work immediately, then exhaustively
+enumerates surviving volatile block writes before remounting. For one- to
+four-block transactions, the suite covers 224 device-error injections and
+832 additional persistence states, in addition to 424 normal persistence
+states. Recovery must produce exactly the old or the published new image,
+including unrelated blocks, and a second mount must be idempotent. This is
+a bounded atomic-block model, not evidence about torn sectors, firmware
+failures or physical power-loss behavior.
 
 `make test-storage-namespace` checks directory moves, link identity, bounded symbolic links, and open-unlinked files across guest interruptions.
 
