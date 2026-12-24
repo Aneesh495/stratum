@@ -30,3 +30,13 @@ uses only the candidate's benchmark program and benchmark harness as
 an overlay. The comparison records the overlay hashes, both source
 and image identities, every raw sample, and medians with interquartile
 ranges. The result describes QEMU TCG performance in that environment.
+
+### Reference page locality controls
+
+`python3 tools/page_locality.py trace.json --sets 4 --ways 1` compares
+a fully associative LRU of the same total page capacity against abstract
+modulo-mapped LRU/FIFO. On 40 repeated references to four distinct pages,
+clustered page IDs `0,4,8,12` miss 40 times under the mapping, versus
+four misses for `0,1,2,3`. The FIFO nine-to-ten-miss capacity anomaly
+is also reproduced by the independent host oracle. These are model controls,
+not hardware TLB counters, and make no claim about hardware set indexing.

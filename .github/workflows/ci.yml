@@ -64,6 +64,7 @@ jobs:
         run: |
           make test fuzz
           python3 tests/host/wait_tlb_model.py
+          python3 -m unittest discover -s tests/host -p test_page_locality.py
           python3 tests/host/wal_model.py
       - name: Build and exercise QEMU guests
         run: |
