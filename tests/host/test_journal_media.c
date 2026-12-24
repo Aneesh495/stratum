@@ -25,9 +25,13 @@ static disk_t media, baseline, durable, published;
 static event_t events[MAX_EVENTS];
 static size_t event_count, write_count, flush_count;
 static bool recording;
+/* A device error can be reported before or after an operation takes effect.
+ * Capture only the operations which really reached the modeled device. */
+static size_t fault_at, fault_ops;
+static bool fault_after;
 static virtio_blk_dev_t device;
 static const uint64_t targets[] = {2, 3, 80, 81};
-static unsigned cases, old_cases, new_cases, corruptions;
+static unsigned cases, old_cases, new_cases, corruptions, fault_attempts, fault_cases;
 
 void *kmalloc(size_t size) { return malloc(size); }
 void kfree(void *ptr) { free(ptr); }
@@ -46,6 +50,8 @@ int64_t virtio_blk_read(virtio_blk_dev_t *dev, uint64_t sector, uint32_t count, 
 
 int64_t virtio_blk_write(virtio_blk_dev_t *dev, uint64_t sector, uint32_t count, const void *buf) {
     size_t index = block_index(dev, sector, count);
+    bool fail = fault_at && ++fault_ops == fault_at;
+    if (fail && !fault_after) return -1;
     memcpy(media[index], buf, BLOCK);
     write_count++;
     if (recording) {
@@ -53,17 +59,19 @@ int64_t virtio_blk_write(virtio_blk_dev_t *dev, uint64_t sector, uint32_t count,
         events[event_count].index = (int)index;
         memcpy(events[event_count++].bytes, buf, BLOCK);
     }
-    return BLOCK;
+    return fail ? -1 : BLOCK;
 }
 
 int virtio_blk_flush(virtio_blk_dev_t *dev) {
     assert(dev == &device);
+    bool fail = fault_at && ++fault_ops == fault_at;
+    if (fail && !fault_after) return -1;
     flush_count++;
     if (recording) {
         assert(event_count < MAX_EVENTS);
         events[event_count++].index = -1;
     }
-    return 0;
+    return fail ? -1 : 0;
 }
 
 static journal_sb_t header(const disk_t disk) {
@@ -72,7 +80,7 @@ static journal_sb_t header(const disk_t disk) {
     return result;
 }
 
-static void commit_blocks(journal_t *j, unsigned width, unsigned char fill) {
+static int submit_blocks(journal_t *j, unsigned width, unsigned char fill) {
     journal_tx_t *tx = NULL;
     unsigned char bytes[BLOCK];
     assert(journal_begin(j, &tx) == 0);
@@ -80,7 +88,10 @@ static void commit_blocks(journal_t *j, unsigned width, unsigned char fill) {
         memset(bytes, fill + i, sizeof(bytes));
         assert(journal_write_block(tx, targets[i], bytes) == 0);
     }
-    assert(journal_commit(j, tx) == 0);
+    return journal_commit(j, tx);
+}
+static void commit_blocks(journal_t *j, unsigned width, unsigned char fill) {
+    assert(submit_blocks(j, width, fill) == 0);
 }
 
 /* Test against the independently known before/after state, not another
@@ -152,6 +163,58 @@ static void check_duplicate_target(void) {
     corruptions++;
 }
 
+/* Enumerate every possible device failure along the successful operation
+ * trace. For writes and flushes, test both failure before an effect and
+ * failure after an effect (lost acknowledgement). Every subset of the
+ * remaining volatile whole-block writes is eligible to survive the cut. */
+static void fault_campaign(unsigned width, size_t operations, uint64_t sequence) {
+    for (size_t failure = 1; failure <= operations; ++failure) {
+        for (unsigned after = 0; after < 2; ++after) {
+            memcpy(media, baseline, sizeof(media));
+            journal_t j;
+            assert(journal_init(&device, LOG_START, LOG_BLOCKS, &j) == 0);
+            event_count = 0;
+            fault_at = failure;
+            fault_ops = 0;
+            fault_after = after != 0;
+            recording = true;
+            int result = submit_blocks(&j, width, 0xa0);
+            recording = false;
+            fault_at = 0;
+            assert(result != 0);
+            assert(fault_ops == failure); /* stop at the failed operation */
+            assert(!j.active);
+            size_t writes = write_count, flushes = flush_count;
+            journal_tx_t *tx = NULL;
+            assert(journal_begin(&j, &tx) != 0 && tx == NULL);
+            assert(journal_checkpoint(&j) != 0);
+            assert(write_count == writes && flush_count == flushes);
+
+            memcpy(durable, baseline, sizeof(durable));
+            size_t pending[MAX_EVENTS];
+            size_t count = 0;
+            for (size_t i = 0; i < event_count; ++i) {
+                const event_t *event = &events[i];
+                if (event->index >= 0) {
+                    pending[count++] = i;
+                } else {
+                    for (size_t k = 0; k < count; ++k) {
+                        const event_t *write = &events[pending[k]];
+                        memcpy(durable[write->index], write->bytes, BLOCK);
+                    }
+                    count = 0;
+                }
+            }
+            assert(count < 8);
+            for (unsigned mask = 0; mask < (1u << count); ++mask) {
+                check_cut(width, pending, count, mask, sequence);
+                fault_cases++;
+            }
+            fault_attempts++;
+        }
+    }
+}
+
 static void campaign(unsigned width, unsigned warmups) {
     memset(media, 0, sizeof(media));
     assert(journal_format(&device, LOG_START, LOG_BLOCKS) == 0);
@@ -194,7 +257,9 @@ static void campaign(unsigned width, unsigned warmups) {
         }
     }
     assert(saved_published);
+    size_t operations = event_count;
     if (width >= 2) check_duplicate_target();
+    fault_campaign(width, operations, sequence);
 }
 
 int main(void) {
@@ -204,8 +269,10 @@ int main(void) {
         /* 22 single-block commits put the next descriptor at slot 67/69. */
         campaign(width, 22);
     }
-    printf("[PASS] Production WAL: %u persistence cases (%u old, %u new), "
-           "%u checksummed duplicate-target rejections; second mount idempotent\n",
-           cases, old_cases, new_cases, corruptions);
+    printf("[PASS] Production WAL: %u normal + %u I/O-error persistence cases "
+           "(%u old, %u new), %u checksummed duplicate-target rejections; "
+           "%u injected I/O errors; second mount idempotent\n",
+           cases - fault_cases, fault_cases, old_cases, new_cases,
+           corruptions, fault_attempts);
     return 0;
 }
