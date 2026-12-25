@@ -42,16 +42,31 @@ def host_identity():
     }
 
 
+def apply_overlay(root, source, overlay):
+    """Copy the benchmark workload without requiring identical inputs to diff."""
+    if git(source, "status", "--porcelain"):
+        raise RuntimeError("benchmark source must start clean")
+    expected = set()
+    for file in overlay:
+        original, replacement = source / file, root / file
+        if file_hash(original) != file_hash(replacement):
+            expected.add(file)
+        shutil.copyfile(replacement, original)
+    actual = set(git(source, "diff", "--name-only").splitlines())
+    if actual != expected:
+        raise RuntimeError("benchmark overlay changed unexpected source files")
+    if any(file_hash(source / file) != file_hash(root / file) for file in overlay):
+        raise RuntimeError("benchmark overlay bytes do not match")
+    return actual
+
+
 def experiment(root, folder, revision, overlay):
     with tempfile.TemporaryDirectory(prefix="bench-source-", dir=root / "build") as work:
         source = Path(work) / "source"
         subprocess.run(["git", "clone", "--quiet", "--local", "--shared", "--no-checkout", str(root), str(source)],
                        timeout=60, check=True)
         subprocess.run(["git", "-C", str(source), "checkout", "--quiet", "--detach", revision], timeout=30, check=True)
-        for file in overlay:
-            shutil.copyfile(root / file, source / file)
-        if set(git(source, "diff", "--name-only").splitlines()) != set(overlay):
-            raise RuntimeError("benchmark overlay changed unexpected source files")
+        apply_overlay(root, source, overlay)
         log = folder / "console.log"
         folder.mkdir()
         execute(source, log, ("make", "-j4", "image"), 240)
