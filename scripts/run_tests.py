@@ -2,12 +2,15 @@
 """Run the deterministic host models with fatal sanitizer diagnostics."""
 
 from pathlib import Path
+import sys
 import subprocess
 
 from vm import tool
 
 
 def main():
+    subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests/host",
+                    "-p", "test_benchmark_tail.py"], check=True, timeout=30)
     Path("build").mkdir(exist_ok=True)
     for source in ("tests/host/test_mm_model.c", "tests/host/test_models.c", "tests/faults/test_faults.c"):
         binary = Path("build") / Path(source).stem

@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -66,7 +67,15 @@ def experiment(root, folder, revision, overlay):
 
 def summary(samples):
     first, _, third = quantiles(samples, n=4, method="inclusive")
-    return {"median": median(samples), "q1": first, "q3": third, "samples": len(samples)}
+    n = len(samples)
+    # For IID draws from a continuous distribution, max is an upper
+    # confidence bound for population quantile q with probability 1-q**n.
+    # Repeated/correlated measurements can reduce effective sample count.
+    coverage = {f"p{int(q * 100)}": -math.expm1(n * math.log(q))
+                for q in (0.95, 0.99)}
+    return {"median": median(samples), "q1": first, "q3": third, "samples": n,
+            "max": max(samples), "iid_max_coverage": coverage,
+            "iid_max_covers_p99_at_95pct": coverage["p99"] >= .95}
 
 
 def extract(raw, identity, firmware_hash, workload_hash):
@@ -137,7 +146,7 @@ def main():
         raise RuntimeError("benchmark environment changed during comparison")
     report["profiles"] = compare(folder, report, file_hash(root / OVERLAY[0]))
     (folder / "comparison.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("[PASS] Matched completed work and recorded median and interquartile range on both profiles")
+    print("[PASS] Matched completed work and recorded median, interquartile range and conditional IID tail support on both profiles")
 
 
 if __name__ == "__main__":
