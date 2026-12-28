@@ -26,8 +26,18 @@ SAMPLES = {
 
 def parse_samples(raw):
     samples = {name: [] for name in SAMPLES}
-    for kind, index, work, ticks in re.findall(rb"^\[BENCH\] (\w+) run=(\d+) work=(\d+) ticks=(\d+)\r?$", raw, re.M):
+    pattern = re.compile(rb"\[BENCH\] (\w+) run=(\d+) work=(\d+) ticks=(\d+)")
+    for line in raw.split(b"\n"):
+        line = line.removesuffix(b"\r")
+        if not line.lstrip(b" \t").startswith(b"[BENCH]"):
+            continue
+        match = pattern.fullmatch(line)
+        if match is None:
+            raise RuntimeError("malformed benchmark sample record")
+        kind, index, work, ticks = match.groups()
         name = kind.decode()
+        if name not in SAMPLES:
+            raise RuntimeError(f"unknown benchmark workload: {name}")
         count, expected = SAMPLES[name]
         rows = samples[name]
         if int(index) != len(rows) or len(rows) >= count or int(work) != expected or int(ticks) <= 0:
