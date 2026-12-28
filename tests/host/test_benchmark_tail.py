@@ -41,3 +41,18 @@ class TailSupport(unittest.TestCase):
             (source/"workload.c").write_text("unexpected\n")
             with self.assertRaises(RuntimeError):
                 apply_overlay(root,source,("workload.c","driver.py"))
+
+    def test_guest_benchmark_rejects_malformed_extra_sample_records(self):
+        from test_guest_bench import SAMPLES, parse_samples
+        valid = b"".join(
+            f"[BENCH] {name} run={index} work={work} ticks={index+1}\r\n".encode()
+            for name, (count, work) in SAMPLES.items()
+            for index in range(count)
+        ) + b"[PASS] Guest benchmark samples verified\n"
+        self.assertEqual(len(parse_samples(valid)),len(SAMPLES))
+        for row in (b"[BENCH] timer run=0 work=1000 ticks=1 ignored",
+                    b"[BENCH] timer run=bad work=1000 ticks=1",
+                    b"[BENCH] unrecognized run=0 work=1 ticks=1",
+                    b"[BENCH] timer run=0 work=1000 ticks=-1"):
+            with self.subTest(row=row),self.assertRaises(RuntimeError):
+                parse_samples(valid + row + b"\n")
