@@ -6,6 +6,10 @@ Stratum boots an x86-64 kernel through its own UEFI loader. In QEMU, the kernel 
 
 [Download Stratum v0.1.0](https://github.com/Aneesh495/stratum/releases/tag/v0.1.0) · [Hosted acceptance](https://github.com/Aneesh495/stratum/actions/runs/42530758442)
 
+![Stratum subsystem boundaries: UEFI boot, kernel subsystems, device drivers and user-mode services](docs/diagrams/rendered/architecture.svg)
+
+**Start here:** [boot the prebuilt release](#boot-the-release), then try the serial shell commands under [build and run from source](#build-and-run-from-source). For a closer look at how the kernel works, the [source walkthroughs](docs/WALKTHROUGHS.md) connect the architecture above to six real execution paths, and the [reproduction runbook](docs/REPRODUCE.md) links commands to evidence.
+
 ## Boot the release
 
 You can try Stratum without compiling it. Install QEMU x86-64, x86-64 UEFI firmware, and Python 3.10 or newer. On Ubuntu 24.04, the relevant packages are `qemu-system-x86` and `ovmf`. On Apple Silicon, Homebrew's `qemu` includes the x86-64 firmware.
