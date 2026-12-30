@@ -93,7 +93,10 @@ void block_error_test(void) {
     for (unsigned i = 0; i < sizeof(batch); i++) batch[i] = 0x7a;
     uint64_t submitted = disk->vq->submitted, completed = disk->vq->completed;
     /* The second 8-sector page begins at the host-injected failure sector. */
-    kassert(virtio_blk_read(disk, ERROR_SECTOR - 8, 24, batch) == PAGE_SIZE);
+    int64_t got = virtio_blk_read(disk, ERROR_SECTOR - 8, 24, batch);
+    kprintf("[TEST] Batched error observation: bytes=%ld submitted=%lu completed=%lu free=%u.\n",
+            got, disk->vq->submitted-submitted, disk->vq->completed-completed, disk->vq->num_free);
+    kassert(got == PAGE_SIZE);
     for (unsigned i = 0; i < PAGE_SIZE; i++) kassert(batch[i] == (uint8_t)(i * 17 + (i >> 8)));
     for (unsigned i = PAGE_SIZE; i < sizeof(batch); i++) kassert(batch[i] == 0x7a);
     kassert(disk->vq->submitted - submitted == 3 && disk->vq->completed - completed == 3 &&

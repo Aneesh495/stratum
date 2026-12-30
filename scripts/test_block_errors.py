@@ -25,7 +25,12 @@ def main():
             guest.expect("Block saturation: 500 cases with completed device reads and full reclamation.", timeout=240)
             guest.expect("Block reset: 500 cases with old queues retired and restored device capacity.", timeout=180)
             guest.expect("Block I/O errors: 1000 device failures with continued reads and no descriptor leaks.", timeout=180)
-            guest.expect("Batched read error: successful prefix only, later completions drained, queue reusable.", timeout=60)
+            try:
+                observed = guest.expect("Batched read error: successful prefix only, later completions drained, queue reusable.", timeout=60)
+                print(observed.decode("ascii", errors="replace").splitlines()[-1], flush=True)
+            except (RuntimeError, TimeoutError):
+                print(bytes(guest.transcript[-3000:]).decode("ascii", errors="replace"), flush=True)
+                raise
         with disk.open("rb") as image:
             if image.read(512) != pattern:
                 raise RuntimeError("driver campaign modified the payload")
