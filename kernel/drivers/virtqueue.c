@@ -145,6 +145,8 @@ int virtqueue_add_buf(virtqueue_t *vq, const vring_buf_t *bufs,
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     vq->avail->idx = avail_idx + 1;
     vq->submitted++;
+    uint64_t owned = vq->submitted - vq->completed;
+    if (owned > vq->peak_owned) vq->peak_owned = owned;
 
     spin_unlock_irqrestore(&vq->lock, flags);
     return 0;

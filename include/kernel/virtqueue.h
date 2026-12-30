@@ -52,6 +52,7 @@ typedef struct virtqueue {
     uint16_t            free_head;
     uint16_t            last_used_idx;
     uint64_t            submitted, completed;
+    uint64_t            peak_owned;
     bool                failed;
 
     uint64_t            mem_phys;
