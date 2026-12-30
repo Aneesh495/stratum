@@ -35,6 +35,35 @@ static void xmm_write(uint64_t value) {
     __asm__ volatile("movq %0, %%xmm0" :: "r"(value));
 }
 
+/* These are ordinary arithmetic state checks. The user programs use
+ * general registers only unless they explicitly issue FP instructions. */
+static uint16_t x87_control(void) {
+    uint16_t value;
+    __asm__ volatile("fnstcw %0" : "=m"(value));
+    return value;
+}
+
+static uint32_t mxcsr_read(void) {
+    uint32_t value;
+    __asm__ volatile("stmxcsr %0" : "=m"(value));
+    return value;
+}
+
+static void fp_controls(uint16_t control, uint32_t mxcsr) {
+    __asm__ volatile("fldcw %0" :: "m"(control));
+    __asm__ volatile("ldmxcsr %0" :: "m"(mxcsr));
+}
+
+static void x87_push(int32_t value) {
+    __asm__ volatile("fildl %0" :: "m"(value));
+}
+
+static int32_t x87_pop(void) {
+    int32_t value;
+    __asm__ volatile("fistpl %0" : "=m"(value));
+    return value;
+}
+
 static int lifecycle_worker(void *arg) {
     uint64_t value = *(const uint64_t *)arg;
     uintptr_t fs = 0;
@@ -42,9 +71,14 @@ static int lifecycle_worker(void *arg) {
     if (strat_getcpu() != expected_cpu || strat_thread_join(strat_thread_self(), NULL) != -STRATUM_EDEADLK) return 2;
 
     if (xmm_read() != 0) return 3;
+    if (x87_control() != 0x037f || mxcsr_read() != 0x1f80) return 5;
     xmm_write(value);
+    fp_controls(0x0b7f, 0x5f80);
+    int32_t sample = (int32_t)(value & 0xffffU) + 1;
+    x87_push(sample);
     yield();
     if (xmm_read() != value || fs_read() != value) return 4;
+    if (x87_control() != 0x0b7f || mxcsr_read() != 0x5f80 || x87_pop() != sample) return 6;
     return 73;
 }
 
@@ -68,6 +102,8 @@ static int lifecycle(void) {
     uint64_t tls = 0x1122334455667788ULL;
     if (strat_set_fs(&tls)) return 1;
     xmm_write(tls);
+    fp_controls(0x077f, 0x3f80);
+    x87_push(123456789);
     expected_cpu = strat_getcpu();
     if (lifecycle_cycle(0)) return 2;
     strat_sysinfo_t before, after;
@@ -75,12 +111,16 @@ static int lifecycle(void) {
 
     for (unsigned i = 1; i <= LIFECYCLE_CYCLES; i++) {
         int res = lifecycle_cycle(i);
-        if (res || fs_read() != tls || xmm_read() != tls) {
+        if (res || fs_read() != tls || xmm_read() != tls ||
+            x87_control() != 0x077f || mxcsr_read() != 0x3f80) {
             u_printf("thread-campaign: lifecycle cycle=%u error=%d\n", i, res);
             return 4;
         }
         if (i % 5000 == 0) u_printf("thread-campaign: completed=%u\n", i);
     }
+    if (x87_pop() != 123456789) return 6;
+    fp_controls(0x037f, 0x1f80);
+    u_printf("[PASS] x87 data and control state, MXCSR and parent state preserved\n");
     if (sysinfo(&after) || before.free_memory_bytes != after.free_memory_bytes ||
         before.active_processes != after.active_processes) return 5;
     u_printf("[PASS] thread create/join cycles=%u with FS TLS, XMM state, stale TIDs and resource recovery\n",
