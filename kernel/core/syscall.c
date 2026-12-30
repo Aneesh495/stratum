@@ -92,18 +92,33 @@ static int64_t sys_read_impl(int fd, void *u_buf, size_t count) {
     }
 
     char kbuf[512];
-    size_t to_read = (count > sizeof(kbuf)) ? sizeof(kbuf) : count;
-    int64_t res = f->ops->read(f, kbuf, to_read);
-
-    if (res > 0) {
-        if (copy_to_user(u_buf, kbuf, (size_t)res) != 0) {
+    size_t received = 0;
+    char *dst = (char *)u_buf;
+    /* Regular files support bounded sequential reads. Keep stream-like
+     * descriptors on the existing single-read path to preserve their
+     * short-read and blocking semantics. */
+    bool regular = f->type == FILE_TYPE_VFS && f->priv &&
+                   ((vfs_node_t *)f->priv)->type == VFS_TYPE_REG;
+    do {
+        size_t chunk = count - received;
+        if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+        int64_t res = f->ops->read(f, kbuf, chunk);
+        if (res < 0) {
             file_close(f);
-            return -STRATUM_EFAULT;
+            return received ? (int64_t)received : res;
         }
-    }
+        if (res > 0) {
+            if (copy_to_user(dst + received, kbuf, (size_t)res) != 0) {
+                file_close(f);
+                return received ? (int64_t)received : -STRATUM_EFAULT;
+            }
+            received += (size_t)res;
+        }
+        if ((size_t)res < chunk) break;
+    } while (regular && received < count);
 
     file_close(f);
-    return res;
+    return (int64_t)received;
 }
 
 static int64_t sys_write_impl(int fd, const void *u_buf, size_t count) {
