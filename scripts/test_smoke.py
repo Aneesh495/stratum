@@ -33,6 +33,8 @@ def test_profile(cpus, memory, log_dir, checker):
             guest.expect(PROMPT)
             require(f"Online CPUs:  {cpus}\r\n".encode(), shell(guest, "sysinfo"))
             require(b"hello from ring three\r\n", shell(guest, "echo hello from ring three"))
+            require(b"[PASS] Regular reads span bounce-buffer and page boundaries on disk and tmpfs",
+                    shell(guest, "/bin/fs-campaign read-span"))
             require(b"Directory '/proof' created.", shell(guest, "mkdir /proof"))
             if shell(guest, "write /proof/token durable-alpha"):
                 raise RuntimeError("write reported an error")

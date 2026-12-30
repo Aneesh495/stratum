@@ -337,7 +337,41 @@ static int tmpfs_campaign(void) {
     return 0;
 }
 
+/* Exercise ordinary valid regular-file reads at and across bounce-buffer
+ * and page boundaries, including EOF and offset accounting. */
+static int read_span_fixture(const char *path) {
+    static uint8_t expected[8193], observed[8193 + 37];
+    static const size_t counts[] = {0, 1, 511, 512, 513, 4095, 4096, 4097, sizeof(expected)};
+    for (size_t i = 0; i < sizeof(expected); i++) expected[i] = (uint8_t)(i * 37 + i / 17);
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    CHECK(fd >= 0);
+    CHECK(write(fd, expected, sizeof(expected)) == sizeof(expected));
+    CHECK(fsync(fd) == 0);
+    for (size_t k = 0; k < sizeof(counts) / sizeof(counts[0]); k++) {
+        size_t n = counts[k];
+        CHECK(lseek(fd, 0, SEEK_SET) == 0);
+        CHECK(read(fd, observed, n) == (int64_t)n);
+        CHECK(memcmp(expected, observed, n) == 0);
+        CHECK(lseek(fd, 0, SEEK_CUR) == (int64_t)n);
+    }
+    CHECK(lseek(fd, 0, SEEK_SET) == 0);
+    CHECK(read(fd, observed, sizeof(observed)) == sizeof(expected));
+    CHECK(memcmp(expected, observed, sizeof(expected)) == 0);
+    CHECK(read(fd, observed, sizeof(observed)) == 0);
+    CHECK(lseek(fd, 0, SEEK_CUR) == sizeof(expected));
+    CHECK(close(fd) == 0);
+    CHECK(unlink(path) == 0);
+    return 0;
+}
+
+static int read_span_campaign(void) {
+    if (read_span_fixture("/read-span") || read_span_fixture("/tmp/read-span")) return 1;
+    u_printf("[PASS] Regular reads span bounce-buffer and page boundaries on disk and tmpfs\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "read-span")) return read_span_campaign();
     if (argc == 2 && !strcmp(argv[1], "tmpfs")) return tmpfs_campaign();
     if (argc == 2 && !strcmp(argv[1], "flush-retry")) return flush_retry(false);
     if (argc == 2 && !strcmp(argv[1], "flush-recovered")) return flush_retry(true);
