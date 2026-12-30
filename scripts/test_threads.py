@@ -35,6 +35,7 @@ def check(cpus):
         guest.send(b"/bin/thread-campaign lifecycle\r")
         result = guest.expect(PROMPT, timeout=360)
         require(b"[PASS] thread create/join cycles=25000 with FS TLS, XMM state, stale TIDs and resource recovery", result)
+        require(b"[PASS] x87 data and control state, MXCSR and parent state preserved", result)
         print(f"[PASS] {cpus} CPUs: 25000 joins with TLS, SIMD and resource recovery", flush=True)
         guest.send(b"/bin/thread-campaign population\r")
         result = guest.expect(PROMPT, timeout=180)
