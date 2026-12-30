@@ -89,6 +89,21 @@ void block_error_test(void) {
         verify_sector(sector);
     }
     kprintf("[TEST] Block I/O errors: %u device failures with continued reads and no descriptor leaks.\n", ERRORS);
+    static uint8_t batch[3 * PAGE_SIZE];
+    for (unsigned i = 0; i < sizeof(batch); i++) batch[i] = 0x7a;
+    uint64_t submitted = disk->vq->submitted, completed = disk->vq->completed;
+    /* The second 8-sector page begins at the host-injected failure sector. */
+    kassert(virtio_blk_read(disk, ERROR_SECTOR - 8, 24, batch) == PAGE_SIZE);
+    for (unsigned i = 0; i < PAGE_SIZE; i++) kassert(batch[i] == (uint8_t)(i * 17 + (i >> 8)));
+    for (unsigned i = PAGE_SIZE; i < sizeof(batch); i++) kassert(batch[i] == 0x7a);
+    kassert(disk->vq->submitted - submitted == 3 && disk->vq->completed - completed == 3 &&
+            disk->vq->num_free == disk->vq->queue_size);
+    kassert(virtio_blk_read(disk, ERROR_SECTOR + 8, 8, batch) == PAGE_SIZE);
+    for (unsigned i = 0; i < PAGE_SIZE; i++) {
+        unsigned offset = 2 * PAGE_SIZE + i;
+        kassert(batch[i] == (uint8_t)(offset * 17 + (offset >> 8)));
+    }
+    kprintf("[TEST] Batched read error: successful prefix only, later completions drained, queue reusable.\n");
     cli();
     for (;;) hlt();
 }

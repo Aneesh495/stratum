@@ -13,6 +13,8 @@ def main():
         pattern = bytes((i * 17 + (i >> 8)) & 255 for i in range(512))
         with disk.open("r+b") as image:
             image.write(pattern)
+            image.seek(56 * 512)
+            image.write(bytes((i * 17 + (i >> 8)) & 255 for i in range(3 * 4096)))
         root = Path(directory)
         rules = root / "block-errors.conf"
         rules.write_text(f'[inject-error]\nevent = "read_aio"\nerrno = "{errno.EIO}"\nsector = "64"\n',
@@ -23,6 +25,7 @@ def main():
             guest.expect("Block saturation: 500 cases with completed device reads and full reclamation.", timeout=240)
             guest.expect("Block reset: 500 cases with old queues retired and restored device capacity.", timeout=180)
             guest.expect("Block I/O errors: 1000 device failures with continued reads and no descriptor leaks.", timeout=180)
+            guest.expect("Batched read error: successful prefix only, later completions drained, queue reusable.", timeout=60)
         with disk.open("rb") as image:
             if image.read(512) != pattern:
                 raise RuntimeError("driver campaign modified the payload")

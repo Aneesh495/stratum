@@ -34,13 +34,27 @@ virtio_blk_dev_t *virtio_blk_get_primary(void) {
     return g_primary_blk_registered ? &g_primary_blk : NULL;
 }
 
-/* One request is in flight under the device lock. Keep DMA storage alive even
- * if the device times out and completes late. */
+/* Single-sector/page reads, writes and flushes retain the serialized path.
+ * All DMA storage stays live until reset acknowledges device quiescence. */
 static virtio_blk_req_hdr_t request_header;
 static uint8_t request_status;
 static _Alignas(PAGE_SIZE) uint8_t request_data[PAGE_SIZE];
 
-static int wait_completion(virtio_blk_dev_t *dev, bool interrupts, uint32_t *length) {
+#define READ_BATCH_SLOTS 4U
+typedef struct {
+    virtio_blk_req_hdr_t header;
+    uint8_t status;
+    bool seen;
+    bool ok;
+    uint32_t bytes;
+    _Alignas(PAGE_SIZE) uint8_t data[PAGE_SIZE];
+} read_slot_t;
+
+static read_slot_t read_slots[READ_BATCH_SLOTS];
+
+static int wait_completion(virtio_blk_dev_t *dev, bool interrupts, uint32_t *length,
+                           void **cookie) {
+    *cookie = NULL;
     if (interrupts) {
         uint64_t deadline = event_deadline(2000);
         for (;;) {
@@ -49,7 +63,8 @@ static int wait_completion(virtio_blk_dev_t *dev, bool interrupts, uint32_t *len
             bool failed = virtqueue_faulted(dev->vq);
             if (complete || failed || timer_get_ticks() >= deadline) {
                 event_unlock(flags);
-                if (failed || (complete && complete != &request_header)) return -STRATUM_EIO;
+                if (failed) return -STRATUM_EIO;
+                *cookie = complete;
                 return complete ? 0 : -STRATUM_ETIMEDOUT;
             }
             event_wait_uninterruptible(dev, 0, deadline, flags);
@@ -58,7 +73,7 @@ static int wait_completion(virtio_blk_dev_t *dev, bool interrupts, uint32_t *len
     /* Bootstrap and the pre-scheduler driver probes run on the idle stack. */
     for (uint64_t attempts = 0; attempts < 10000000ULL; attempts++) {
         void *complete = virtqueue_get_buf(dev->vq, length);
-        if (complete) return complete == &request_header ? 0 : -STRATUM_EIO;
+        if (complete) { *cookie = complete; return 0; }
         if (virtqueue_faulted(dev->vq)) return -STRATUM_EIO;
         cpu_pause();
     }
@@ -93,7 +108,9 @@ static int64_t submit_request(virtio_blk_dev_t *dev, uint32_t type, uint64_t sec
     virtqueue_kick(dev->vq);
 
     uint32_t used = 0;
-    res = wait_completion(dev, interrupts, &used);
+    void *cookie;
+    res = wait_completion(dev, interrupts, &used, &cookie);
+    if (!res && cookie != &request_header) res = -STRATUM_EIO;
     trace_emit(TRACE_EVENT_BLOCK_IO, sector, bytes, type, (uint64_t)(int64_t)res);
     if (res) {
         dev->failed = true;
@@ -104,6 +121,80 @@ static int64_t submit_request(virtio_blk_dev_t *dev, uint32_t type, uint64_t sec
         used != (type == VIRTIO_BLK_T_IN ? bytes + 1 : 1)) return -STRATUM_EIO;
     if (bytes && type == VIRTIO_BLK_T_IN) memcpy(buf, request_data, bytes);
     return bytes;
+}
+
+/* Only contiguous reads use this bounded pipeline. The caller still holds
+ * dev->lock, so writes, flushes, queue reset and all static DMA slots have one
+ * owner. Completions can arrive in any order; copy only the successful prefix.
+ */
+static int64_t submit_read_batch(virtio_blk_dev_t *dev, uint64_t sector,
+                                 uint32_t sectors, void *buf) {
+    const bool interrupts = dev->irq_enabled && process_get_current();
+    dev->vq->avail->flags = interrupts ? 0 : VRING_AVAIL_F_NO_INTERRUPT;
+    unsigned queued = 0;
+    int error = 0;
+    while (sectors && queued < READ_BATCH_SLOTS) {
+        read_slot_t *slot = &read_slots[queued];
+        const uint32_t count = sectors > PAGE_SIZE / VIRTIO_BLK_SECTOR_SIZE
+            ? PAGE_SIZE / VIRTIO_BLK_SECTOR_SIZE : sectors;
+        slot->header = (virtio_blk_req_hdr_t){ .type = VIRTIO_BLK_T_IN, .sector = sector };
+        slot->status = 0xff;
+        slot->seen = slot->ok = false;
+        slot->bytes = count * VIRTIO_BLK_SECTOR_SIZE;
+        vring_buf_t buffers[] = {
+            { .phys_addr = virt_to_phys(&slot->header), .len = sizeof(slot->header) },
+            { .phys_addr = virt_to_phys(slot->data), .len = slot->bytes, .is_write = true },
+            { .phys_addr = virt_to_phys(&slot->status), .len = 1, .is_write = true },
+        };
+        error = virtqueue_add_buf(dev->vq, buffers, 1, 2, &slot->header);
+        if (error) break;
+        queued++;
+        sector += count;
+        sectors -= count;
+    }
+    if (!queued) {
+        if (virtqueue_faulted(dev->vq)) dev->failed = true;
+        return error ? error : -STRATUM_EIO;
+    }
+
+    /* All published chains are owned until their completions are consumed. */
+    virtqueue_kick(dev->vq);
+    for (unsigned done = 0; done < queued; done++) {
+        uint32_t used = 0;
+        void *cookie;
+        int res = wait_completion(dev, interrupts, &used, &cookie);
+        if (res) {
+            dev->failed = true;
+            if (res == -STRATUM_ETIMEDOUT) kprintf("[VIRTIO-BLK] Read batch timed out.\n");
+            error = res;
+            break;
+        }
+        read_slot_t *slot = NULL;
+        for (unsigned i = 0; i < queued; i++) {
+            if (cookie == &read_slots[i].header) {
+                slot = &read_slots[i];
+                break;
+            }
+        }
+        if (!slot || slot->seen) {
+            dev->failed = true;
+            error = -STRATUM_EIO;
+            break;
+        }
+        slot->seen = true;
+        slot->ok = slot->status == VIRTIO_BLK_S_OK && used == slot->bytes + 1;
+        trace_emit(TRACE_EVENT_BLOCK_IO, slot->header.sector, slot->bytes,
+                   VIRTIO_BLK_T_IN, slot->ok ? 0 : (uint64_t)(int64_t)-STRATUM_EIO);
+        if (!slot->ok && !error) error = -STRATUM_EIO;
+    }
+    uint64_t completed = 0;
+    for (unsigned i = 0; i < queued; i++) {
+        read_slot_t *slot = &read_slots[i];
+        if (!slot->seen || !slot->ok) break;
+        memcpy((uint8_t *)buf + completed, slot->data, slot->bytes);
+        completed += slot->bytes;
+    }
+    return completed ? (int64_t)completed : (error ? error : -STRATUM_EIO);
 }
 
 static int64_t virtio_blk_do_request(virtio_blk_dev_t *dev, uint32_t type,
@@ -128,10 +219,19 @@ static int64_t virtio_blk_do_request(virtio_blk_dev_t *dev, uint32_t type,
     do {
         uint32_t sectors = count > PAGE_SIZE / VIRTIO_BLK_SECTOR_SIZE
             ? PAGE_SIZE / VIRTIO_BLK_SECTOR_SIZE : count;
-        result = submit_request(dev, type, sector, sectors * VIRTIO_BLK_SECTOR_SIZE,
-                                buf ? (uint8_t *)buf + completed : NULL);
+        if (type == VIRTIO_BLK_T_IN && count > sectors && dev->vq->queue_size >= 6) {
+            uint32_t slots = dev->vq->queue_size / 3;
+            if (slots > READ_BATCH_SLOTS) slots = READ_BATCH_SLOTS;
+            uint32_t limit = slots * (PAGE_SIZE / VIRTIO_BLK_SECTOR_SIZE);
+            sectors = count < limit ? count : limit;
+            result = submit_read_batch(dev, sector, sectors, (uint8_t *)buf + completed);
+        } else {
+            result = submit_request(dev, type, sector, sectors * VIRTIO_BLK_SECTOR_SIZE,
+                                    buf ? (uint8_t *)buf + completed : NULL);
+        }
         if (result < 0) break;
         completed += (uint64_t)result;
+        if ((uint64_t)result != (uint64_t)sectors * VIRTIO_BLK_SECTOR_SIZE) break;
         sector += sectors;
         count -= sectors;
     } while (count);

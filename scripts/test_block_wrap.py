@@ -14,7 +14,8 @@ def main():
             image.write(pattern)
         boot = boot_profile(BOOT_IMAGE, Path(directory), "driver=blk-wrap")
         with running(command(boot, disk, cpus=2), Path("build/drivers/blk-wrap.log")) as guest:
-            guest.expect("Bounded multi-page reads: exact bytes and full reclamation;", timeout=60)
+            observed = guest.expect("submitted chains.", timeout=60)
+            print(observed.decode("ascii", errors="replace").splitlines()[-1], flush=True)
             guest.expect("Block campaign complete: 150000 reads, 2 available wraps, 2 used wraps.", timeout=240)
         with disk.open("rb") as image:
             if image.read(len(pattern)) != pattern:
