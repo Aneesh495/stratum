@@ -2,8 +2,7 @@
 
 Stratum uses x86-64 four-level paging. The kernel is linked at
 `0xffffffff80000000` and maps the first 4 GiB of physical space at
-`0xffff800000000000`. Early boot and AP startup retain an identity mapping
-in the kernel page table.
+`0xffff800000000000`. The UEFI handoff retains a temporary identity mapping for firmware execution and stack transition. The loaded kernel image itself uses segment-derived higher-half permissions and non-executable physical aliases; no-execute and supervisor write protection are enabled before the initial CR3 switch. The normal boot verifies these image mappings before building the permanent page tables. Other firmware identity mappings remain temporary and are not claimed to be fully permission-tightened. AP startup retains its low identity mapping in the permanent kernel page table.
 
 User page tables share supervisor-only higher-half mappings. User ELF segments
 are private, page-aligned mappings with permissions derived from the ELF flags.
