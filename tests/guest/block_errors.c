@@ -89,6 +89,28 @@ void block_error_test(void) {
         verify_sector(sector);
     }
     kprintf("[TEST] Block I/O errors: %u device failures with continued reads and no descriptor leaks.\n", ERRORS);
+    static uint8_t batch[3 * PAGE_SIZE];
+    for (unsigned i = 0; i < sizeof(batch); i++) batch[i] = 0x7a;
+    uint64_t submitted = disk->vq->submitted, completed = disk->vq->completed;
+    /* The second 8-sector page begins at the host-injected failure sector. */
+    int64_t got = virtio_blk_read(disk, ERROR_SECTOR - 8, 24, batch);
+    kprintf("[TEST] Batched error observation: bytes=%ld submitted=%lu completed=%lu free=%u.\n",
+            got, disk->vq->submitted-submitted, disk->vq->completed-completed, disk->vq->num_free);
+    /* A backend may combine adjacent requests and return an error for
+     * every member of the group. With merging disabled the first page
+     * succeeds independently. Both paths must preserve the unread suffix. */
+    kassert(got == -STRATUM_EIO || got == PAGE_SIZE);
+    unsigned prefix = got > 0 ? (unsigned)got : 0;
+    for (unsigned i = 0; i < prefix; i++) kassert(batch[i] == (uint8_t)(i * 17 + (i >> 8)));
+    for (unsigned i = prefix; i < sizeof(batch); i++) kassert(batch[i] == 0x7a);
+    kassert(disk->vq->submitted - submitted == 3 && disk->vq->completed - completed == 3 &&
+            disk->vq->num_free == disk->vq->queue_size);
+    kassert(virtio_blk_read(disk, ERROR_SECTOR + 8, 8, batch) == PAGE_SIZE);
+    for (unsigned i = 0; i < PAGE_SIZE; i++) {
+        unsigned offset = 2 * PAGE_SIZE + i;
+        kassert(batch[i] == (uint8_t)(offset * 17 + (offset >> 8)));
+    }
+    kprintf("[TEST] Batched read error: prefix=%u, later completions drained, queue reusable.\n", prefix);
     cli();
     for (;;) hlt();
 }

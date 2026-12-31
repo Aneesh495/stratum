@@ -72,6 +72,7 @@ jobs:
           make -j2 test-boot
           python3 scripts/test_diagnostics.py all
           python3 scripts/test_block_wrap.py
+          python3 scripts/test_block_errors.py
           python3 scripts/test_exec.py
           python3 scripts/test_threads.py
           python3 scripts/test_tlb.py

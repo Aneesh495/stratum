@@ -2,13 +2,29 @@
 #include <kernel/kernel.h>
 #include <kernel/virtio_blk.h>
 #include <kernel/x86_64.h>
+#include <kernel/pmm.h>
 
 #define READS 150000U
 
 void block_wrap_test(void) {
     virtio_blk_dev_t *disk = virtio_blk_get_primary();
-    kassert(disk != NULL && disk->capacity_sectors >= 8);
+    kassert(disk != NULL && disk->capacity_sectors >= 40);
     virtqueue_t *queue = disk->vq;
+    /* Exercise both partial final pages and multiple submitted read chains. */
+    static uint8_t batch[5 * PAGE_SIZE];
+    const uint32_t counts[] = {9, 16, 24, 40};
+    for (unsigned i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        uint32_t bytes = counts[i] * VIRTIO_BLK_SECTOR_SIZE;
+        uint64_t submitted = queue->submitted, completed = queue->completed;
+        kassert(virtio_blk_read(disk, 0, counts[i], batch) == bytes);
+        kassert(queue->submitted - submitted == (counts[i] + 7) / 8);
+        kassert(queue->completed - completed == (counts[i] + 7) / 8);
+        kassert(queue->num_free == queue->queue_size);
+        for (uint32_t j = 0; j < bytes; j++) kassert(batch[j] == (uint8_t)(j * 17 + (j >> 8)));
+    }
+    kprintf("[TEST] Bounded multi-page reads: exact bytes and full reclamation; peak=%lu submitted chains.\n",
+            queue->peak_owned);
+    kassert(queue->peak_owned >= 2);
     uint16_t available = queue->avail->idx;
     uint16_t used = queue->last_used_idx;
     uint32_t available_wraps = 0, used_wraps = 0;
