@@ -30,7 +30,7 @@ def test_profile(cpus, memory, log_dir, checker):
     with fresh_disk() as disk:
         cmd = command(BOOT_IMAGE, disk, cpus=cpus, memory=memory)
         with running(cmd, log_dir / f"{name}-boot.log") as guest:
-            guest.expect(PROMPT)
+            require(b"[BOOT] Initial kernel image paging permissions verified.", guest.expect(PROMPT))
             require(f"Online CPUs:  {cpus}\r\n".encode(), shell(guest, "sysinfo"))
             require(b"hello from ring three\r\n", shell(guest, "echo hello from ring three"))
             require(b"[PASS] Regular reads span bounce-buffer and page boundaries on disk and tmpfs",
@@ -56,7 +56,7 @@ def test_profile(cpus, memory, log_dir, checker):
 
         subprocess.run([checker, str(disk)], check=True, timeout=10)
         with running(cmd, log_dir / f"{name}-reboot.log") as guest:
-            guest.expect(PROMPT)
+            require(b"[BOOT] Initial kernel image paging permissions verified.", guest.expect(PROMPT))
             if shell(guest, "cat /moved") != expected:
                 raise RuntimeError("durable renamed payload mismatch after reboot")
             require(b"moved\r\n", shell(guest, "ls /"))

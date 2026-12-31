@@ -319,6 +319,37 @@ usercopy_fixup:
     panic("Unhandled page fault (CR2=0x%016lx, RIP=0x%016lx)", fault_addr, frame->rip);
 }
 
+/* Inspect the loader's actual handoff mappings before switching away from them.
+ * This is a normal-boot contract check, not an intentional memory access fault. */
+static void verify_boot_section(pml4_t *root, const boot_handoff_t *handoff,
+                                uint64_t start, uint64_t end, uint64_t expected) {
+    const uint64_t mask = PTE_WRITABLE | PTE_USER | PTE_NX;
+    for (uint64_t va = start; va < end; va += PAGE_SIZE) {
+        uint64_t pa = handoff->kernel_phys_base + (va - handoff->kernel_virt_base);
+        uint64_t mapped = 0, flags = 0;
+        kassert(vmm_get_mapping(root, va, &mapped, &flags) == 0);
+        kassert(mapped == pa && (flags & mask) == expected);
+
+        uint64_t alias_expected = PTE_NX | (expected & PTE_WRITABLE);
+        kassert(vmm_get_mapping(root, pa, &mapped, &flags) == 0);
+        kassert(mapped == pa && (flags & mask) == alias_expected);
+        kassert(vmm_get_mapping(root, HHDM_BASE + pa, &mapped, &flags) == 0);
+        kassert(mapped == pa && (flags & mask) == alias_expected);
+    }
+}
+
+void vmm_verify_boot_image(const boot_handoff_t *handoff) {
+    pml4_t *root = (pml4_t *)phys_to_virt(read_cr3() & PTE_ADDR_MASK);
+    kassert(rdmsr(MSR_EFER) & EFER_NXE);
+    kassert(read_cr0() & CR0_WP);
+    kassert(root->entries[PML4_INDEX(HHDM_BASE)] & PTE_NX);
+    verify_boot_section(root, handoff, (uint64_t)_text_start, (uint64_t)_text_end, 0);
+    verify_boot_section(root, handoff, (uint64_t)_rodata_start, (uint64_t)_rodata_end, PTE_NX);
+    verify_boot_section(root, handoff, (uint64_t)_data_start, (uint64_t)_data_end, PTE_WRITABLE | PTE_NX);
+    verify_boot_section(root, handoff, (uint64_t)_bss_start, (uint64_t)_bss_end, PTE_WRITABLE | PTE_NX);
+    kprintf("[BOOT] Initial kernel image paging permissions verified.\n");
+}
+
 void vmm_init(const boot_handoff_t *handoff) {
     /* 1. Allocate permanent kernel PML4 */
     uint64_t pml4_phys = pmm_alloc_page();
