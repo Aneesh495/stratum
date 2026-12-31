@@ -39,6 +39,7 @@
 #define PF_X          1
 #define PF_W          2
 #define PF_R          4
+#define ELF_PAGE_PRESENT 0x80U
 
 typedef struct {
     uint8_t  e_ident[EI_NIDENT];
@@ -73,6 +74,7 @@ typedef struct {
     uint64_t phys_size;
     uint64_t virt_base;
     uint64_t entry_point;
+    uint8_t *page_flags; /* One validated permission byte per allocated image page. */
 } elf_loaded_image_t;
 
 /* Validation and loading functions */

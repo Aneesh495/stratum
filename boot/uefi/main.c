@@ -11,6 +11,27 @@
 #define PTE_HUGE      (1ULL << 7)
 #define PTE_NX        (1ULL << 63)
 
+static int cpu_supports_nx(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                     : "a"(0x80000000U), "c"(0U));
+    if (a < 0x80000001U) return 0;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                     : "a"(0x80000001U), "c"(0U));
+    return (d & (1U << 20)) != 0;
+}
+
+static void enable_boot_permissions(void) {
+    uint32_t low, high;
+    uint64_t cr0;
+    __asm__ volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(0xc0000080U));
+    low |= 1U << 11;
+    __asm__ volatile("wrmsr" : : "a"(low), "d"(high), "c"(0xc0000080U) : "memory");
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= 1ULL << 16;
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+}
+
 static void efi_print(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *con, const char *ascii) {
     if (!con || !ascii) return;
     int16_t u16[2];
@@ -48,7 +69,9 @@ static EFI_STATUS allocate_boot_pages(EFI_BOOT_SERVICES *bs, uint64_t pages, uin
 }
 
 /* Construct 4-level page tables that map identity 0..4GB and high kernel */
-static uint64_t setup_boot_page_tables(EFI_BOOT_SERVICES *bs, uint64_t kernel_phys_base, uint64_t kernel_virt_base, uint64_t kernel_pages) {
+static uint64_t setup_boot_page_tables(EFI_BOOT_SERVICES *bs, uint64_t kernel_phys_base,
+                                      const uint8_t *page_flags, uint64_t kernel_pages) {
+    const uint64_t kernel_end = kernel_phys_base + kernel_pages * PAGE_SIZE;
     uint64_t pml4_phys = 0;
     EFI_STATUS st = allocate_boot_pages(bs, 1, &pml4_phys);
     if (st != EFI_SUCCESS) return 0;
@@ -64,7 +87,7 @@ static uint64_t setup_boot_page_tables(EFI_BOOT_SERVICES *bs, uint64_t kernel_ph
     pml4[0] = id_pdpt_phys | PTE_PRESENT | PTE_WRITABLE;
 
     /* Also map direct physical map at PML4[256] -> 0xFFFF800000000000 */
-    pml4[256] = id_pdpt_phys | PTE_PRESENT | PTE_WRITABLE;
+    pml4[256] = id_pdpt_phys | PTE_PRESENT | PTE_WRITABLE | PTE_NX;
 
     uint64_t *id_pdpt = (uint64_t *)id_pdpt_phys;
     for (uint64_t g = 0; g < 4; g++) {
@@ -78,7 +101,29 @@ static uint64_t setup_boot_page_tables(EFI_BOOT_SERVICES *bs, uint64_t kernel_ph
         uint64_t *pd = (uint64_t *)pd_phys;
         for (uint64_t m = 0; m < 512; m++) {
             uint64_t phys_addr = (g * 512 + m) * 0x200000ULL; /* 2 MiB */
-            pd[m] = phys_addr | PTE_PRESENT | PTE_WRITABLE | PTE_HUGE;
+            if (phys_addr >= kernel_end || kernel_phys_base >= phys_addr + 0x200000ULL) {
+                pd[m] = phys_addr | PTE_PRESENT | PTE_WRITABLE | PTE_HUGE;
+                continue;
+            }
+
+            /* Split only large pages intersecting the loaded kernel image.
+             * Firmware execution/stack outside the image retains the existing
+             * temporary identity mapping. Kernel image aliases are data-only. */
+            uint64_t alias_pt_phys = 0;
+            st = allocate_boot_pages(bs, 1, &alias_pt_phys);
+            if (st != EFI_SUCCESS) return 0;
+            uint64_t *alias_pt = (uint64_t *)alias_pt_phys;
+            for (uint64_t e = 0; e < 512; e++) {
+                uint64_t pa = phys_addr + e * PAGE_SIZE;
+                uint64_t flags = PTE_PRESENT | PTE_WRITABLE;
+                if (pa >= kernel_phys_base && pa < kernel_end) {
+                    uint8_t permissions = page_flags[(pa - kernel_phys_base) / PAGE_SIZE];
+                    flags = PTE_PRESENT | PTE_NX;
+                    if (permissions & PF_W) flags |= PTE_WRITABLE;
+                }
+                alias_pt[e] = pa | flags;
+            }
+            pd[m] = alias_pt_phys | PTE_PRESENT | PTE_WRITABLE;
         }
     }
 
@@ -118,12 +163,15 @@ static uint64_t setup_boot_page_tables(EFI_BOOT_SERVICES *bs, uint64_t kernel_ph
         for (uint64_t e = 0; e < 512; e++) {
             uint64_t p_index = pti * 512 + e;
             if (p_index < kernel_pages) {
-                pt[e] = (kernel_phys_base + p_index * PAGE_SIZE) | PTE_PRESENT | PTE_WRITABLE;
+                uint8_t permissions = page_flags[p_index];
+                uint64_t flags = PTE_PRESENT;
+                if (permissions & PF_W) flags |= PTE_WRITABLE;
+                if (!(permissions & PF_X)) flags |= PTE_NX;
+                pt[e] = (kernel_phys_base + p_index * PAGE_SIZE) | flags;
             }
         }
     }
 
-    (void)kernel_virt_base;
     return pml4_phys;
 }
 
@@ -136,6 +184,11 @@ EFI_STATUS EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
         efi_print(con, "========================================\n");
         efi_print(con, "  Stratum Multiprocessor OS UEFI Loader\n");
         efi_print(con, "========================================\n");
+    }
+
+    if (!cpu_supports_nx()) {
+        efi_print(con, "ERROR: Kernel requires no-execute paging support.\n");
+        return EFI_UNSUPPORTED;
     }
 
     /* 1. Allocate Handoff Structure */
@@ -295,7 +348,8 @@ EFI_STATUS EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
 
     /* 7. Setup Boot Page Tables */
     uint64_t kpages = (handoff->kernel_phys_size + PAGE_SIZE - 1) / PAGE_SIZE;
-    uint64_t pml4_phys = setup_boot_page_tables(bs, handoff->kernel_phys_base, handoff->kernel_virt_base, kpages);
+    uint64_t pml4_phys = setup_boot_page_tables(bs, handoff->kernel_phys_base, loaded_kernel.page_flags, kpages);
+    bs->FreePool(loaded_kernel.page_flags);
     if (!pml4_phys) {
         efi_print(con, "ERROR: Failed to allocate initial page tables.\n");
         return EFI_OUT_OF_RESOURCES;
@@ -400,6 +454,10 @@ EFI_STATUS EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
 
     /* 10. Switch CR3 and Jump to Kernel */
     uint64_t entry_addr = handoff->kernel_entry_virt;
+    /* Firmware calls have finished. Enable the page-permission controls
+     * before loading the new initial kernel page tables. */
+    __asm__ volatile("cli" ::: "memory");
+    enable_boot_permissions();
 
     /*
      * We transition stack to boot_stack_top, load CR3 with pml4_phys,

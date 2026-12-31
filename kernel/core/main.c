@@ -189,6 +189,7 @@ void kmain(boot_handoff_t *handoff, uint64_t magic) {
 
     /* 5. Initialize IDT and exception handling */
     idt_init();
+    vmm_verify_boot_image(handoff);
 
     /* 6. Dump system boot configuration */
     boot_dump_info(handoff);

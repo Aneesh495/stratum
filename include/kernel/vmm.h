@@ -33,6 +33,7 @@ typedef page_table_t pml4_t;
 
 extern pml4_t *g_kernel_pml4;
 
+void    vmm_verify_boot_image(const boot_handoff_t *handoff);
 void    vmm_init(const boot_handoff_t *handoff);
 pml4_t *vmm_create_address_space(void);
 pml4_t *vmm_clone_address_space(pml4_t *src);

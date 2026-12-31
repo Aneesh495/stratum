@@ -105,9 +105,35 @@ EFI_STATUS elf_load_segments(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *file, con
     if (!entry_found || min_vaddr != STRATUM_KERNEL_BASE) goto invalid;
     uint64_t page_count = (max_vaddr - min_vaddr + PAGE_SIZE - 1) / PAGE_SIZE;
 
+    /* A 4 KiB mapping cannot have different permissions for different bytes.
+     * Retain the validated segment permissions and reject incompatible shared
+     * pages even when their byte ranges do not overlap. */
+    uint8_t *page_flags = NULL;
+    status = bs->AllocatePool(EfiLoaderData, page_count, (void **)&page_flags);
+    if (status != EFI_SUCCESS) {
+        bs->FreePool(phdrs);
+        return status;
+    }
+    efi_memset(page_flags, 0, page_count);
+    for (uint32_t i = 0; i < ehdr->e_phnum; i++) {
+        const Elf64_Phdr *ph = &phdrs[i];
+        if (ph->p_type != PT_LOAD || !ph->p_memsz) continue;
+        uint64_t first = (ph->p_vaddr - min_vaddr) / PAGE_SIZE;
+        uint64_t last = (ph->p_vaddr - min_vaddr + ph->p_memsz - 1) / PAGE_SIZE;
+        uint8_t flags = ELF_PAGE_PRESENT | (uint8_t)(ph->p_flags & (PF_W | PF_X));
+        for (uint64_t k = first; k <= last; k++) {
+            if (page_flags[k] && page_flags[k] != flags) {
+                bs->FreePool(page_flags);
+                goto invalid;
+            }
+            page_flags[k] = flags;
+        }
+    }
+
     uint64_t phys_base = STRATUM_BOOT_PHYS_LIMIT - 1;
     status = bs->AllocatePages(AllocateMaxAddress, EfiLoaderData, page_count, &phys_base);
     if (status != EFI_SUCCESS) {
+        bs->FreePool(page_flags);
         bs->FreePool(phdrs);
         return status;
     }
@@ -117,7 +143,7 @@ EFI_STATUS elf_load_segments(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *file, con
 
     /* Load each PT_LOAD segment */
     for (uint32_t i = 0; i < ehdr->e_phnum; i++) {
-        if (phdrs[i].p_type != PT_LOAD) {
+        if (phdrs[i].p_type != PT_LOAD || !phdrs[i].p_memsz) {
             continue;
         }
 
@@ -128,6 +154,7 @@ EFI_STATUS elf_load_segments(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *file, con
             status = file->SetPosition(file, phdrs[i].p_offset);
             if (status != EFI_SUCCESS) {
                 bs->FreePages(phys_base, page_count);
+                bs->FreePool(page_flags);
                 bs->FreePool(phdrs);
                 return status;
             }
@@ -136,6 +163,7 @@ EFI_STATUS elf_load_segments(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *file, con
             status = file->Read(file, &seg_read, dest);
             if (status != EFI_SUCCESS || seg_read != phdrs[i].p_filesz) {
                 bs->FreePages(phys_base, page_count);
+                bs->FreePool(page_flags);
                 bs->FreePool(phdrs);
                 return EFI_LOAD_ERROR;
             }
@@ -150,6 +178,7 @@ EFI_STATUS elf_load_segments(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *file, con
     out_info->phys_size = page_count * 0x1000;
     out_info->virt_base = min_vaddr;
     out_info->entry_point = ehdr->e_entry;
+    out_info->page_flags = page_flags;
 
     return EFI_SUCCESS;
 invalid:
